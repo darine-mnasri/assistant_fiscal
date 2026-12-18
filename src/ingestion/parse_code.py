@@ -18,13 +18,14 @@ from pathlib import Path
 
 SUFFIXES = r"bis|ter|quater|quinquies|sexies|septies|octies|nonies|decies"
 RE_PAGE = re.compile(r"^\s*(\d{1,3})\s*$")
-RE_FOOTNOTE = re.compile(r"^\(\d{1,2}\)\s+\S")
+RE_FOOTNOTE = re.compile(r"^\(\d{1,2}\)(?:\s+\S|\s*$)")  # "(1) texte" ou "(1)" seul, texte a la ligne suivante
 RE_CHAPTER = re.compile(r"^\s*CHAPITRE\s+([IVX]+)\s*$")
 RE_SECTION = re.compile(r"^\s*SECTION\s+([IVX]+)\s*$")
 RE_SUBSECTION = re.compile(r"^\s*SOUS\s*-?\s*SECTION\s+([IVX]+)\s*$")
 RE_ARTICLE = re.compile(
     rf"^\s*(?:ARTICLE|Article)\s+(PREMIER|\d+)(?:\s*({SUFFIXES}))?\s*(?:\(\d+\))?\s*:?\s*(.*)$"
 )
+RE_HEADER_NOTE = re.compile(rf"^\s*(?:ARTICLE|Article)\s+(?:PREMIER|\d+)(?:\s*(?:{SUFFIXES}))?\s*(\(\d{{1,2}}\))")
 RE_ROMAN_PARA = re.compile(r"^\s*([IVX]{1,4})\s*[\.\-–]\s+\S")
 RE_LAW = re.compile(
     r"(LF\s*\d{4}-\d+|LFC\s*\d{4}-\d+|d[ée]cret-loi\s*n?°?\s*\d{4}-\d+|loi\s*n°\s*\d{2,4}-\d+)",
@@ -36,6 +37,8 @@ RE_REF = re.compile(
     re.I,
 )
 
+RE_NOTE = re.compile(r"⟦(\d+)⟧")  # marqueur interne de renvoi, retire avant sortie
+RE_SENT = re.compile(r"⟪p(\d+)⟫")  # marqueur interne de page, retire avant sortie
 MAX_CHARS = 1800
 MIN_CHARS = 350
 
@@ -43,6 +46,24 @@ MIN_CHARS = 350
 def article_key(num: str, suffix: str | None) -> str:
     base = "1" if num.upper() == "PREMIER" else num
     return f"{base}{' ' + suffix.lower() if suffix else ''}"
+
+
+def debut_note(body, i):
+    """Vrai si la ligne i ouvre le bloc de notes de bas de page.
+
+    Cas 1 : "(1) Decret ..." sur une seule ligne.
+    Cas 2 : "(1)" seul, texte a la ligne suivante. Attention : un renvoi "(1)" seul
+    peut aussi se trouver DANS le corps (le chiffre en exposant isole sur sa ligne,
+    suivi de ". (Ajoute ..."). On ne le prend pour une note que si la ligne suivante
+    commence par une majuscule.
+    """
+    ligne = body[i]
+    if not RE_FOOTNOTE.match(ligne):
+        return False
+    if re.match(r"^\(\d{1,2}\)\s+\S", ligne):
+        return True
+    suivante = body[i + 1].strip() if i + 1 < len(body) else ""
+    return bool(suivante) and suivante[0].isupper()
 
 
 def split_pages(lines):
@@ -59,12 +80,24 @@ def split_pages(lines):
     pages.append((cur_page, cur))
     out = []
     for page, body in pages:
-        idx = next((i for i, l in enumerate(body) if RE_FOOTNOTE.match(l)), None)
+        idx = next((i for i, l in enumerate(body) if debut_note(body, i)), None)
         if idx is None:
             out.append((page, body, []))
         else:
             out.append((page, body[:idx], body[idx:]))
     return out
+
+
+def split_notes(notes):
+    """Decoupe le bloc de notes d'une page en (numero, texte)."""
+    out = []
+    for n in notes:
+        m = re.match(r"^\s*\((\d{1,2})\)\s*(.*)$", n)
+        if m:
+            out.append([m.group(1), m.group(2).strip()])
+        elif out and n.strip():
+            out[-1][1] += " " + n.strip()
+    return [(a, re.sub(r"\s+", " ", b)) for a, b in out]
 
 
 def clean_title(lines):
@@ -83,7 +116,7 @@ def clean_title(lines):
 def split_paragraphs(text_lines):
     paras, cur = [], []
     for l in text_lines:
-        if RE_ROMAN_PARA.match(l) and cur:
+        if RE_ROMAN_PARA.match(l) and cur and any(not RE_SENT.fullmatch(x.strip()) for x in cur):
             paras.append(cur)
             cur = []
         cur.append(l)
@@ -101,6 +134,7 @@ def pack(paras):
                 chunks.append(buf)
                 buf = ""
             lead = p[:160].rsplit(" ", 1)[0] + " [...] "
+            debut_para = len(chunks)
             sentences = re.split(r"(?<=[\.;:])\s+", p)
             piece = ""
             first = True
@@ -111,6 +145,12 @@ def pack(paras):
                 piece += (" " if piece else "") + s
             if piece:
                 chunks.append(piece if first else lead + piece)
+            # un dernier morceau qui n'est qu'une parenthese d'historique est rattache au precedent
+            if len(chunks) - debut_para >= 2 and chunks[-1].startswith(lead):
+                reste = chunks[-1][len(lead):].strip()
+                if re.fullmatch(r"\((?:Ajout|Modifi|Abrog|Supprim|Compl|Remplac)[^()]*(?:\([^()]*\)[^()]*)*\)", reste, re.I):
+                    chunks[-2] += " " + reste
+                    chunks.pop()
         elif len(buf) + len(p) + 1 > MAX_CHARS and buf:
             chunks.append(buf)
             buf = p
@@ -128,6 +168,8 @@ def parse(path, document_id, edition):
     lines = Path(path).read_text(encoding="utf-8").split("\n")
     state = {"chapitre": "", "section": "", "sous_section": ""}
     articles, current = [], None
+    orphelines = []
+    notes_globales = {}  # id -> "(n) texte de la note"
 
     def close():
         nonlocal current
@@ -136,6 +178,10 @@ def parse(path, document_id, edition):
         current = None
 
     for page, body, notes in split_pages(lines):
+        page_arts = []  # (article, nb de lignes avant cette page)
+        if current is not None:
+            current["lines"].append(f"⟪p{page}⟫")
+            page_arts.append((current, len(current["lines"])))
         i = 0
         while i < len(body):
             ln = body[i]
@@ -154,32 +200,52 @@ def parse(path, document_id, edition):
                 m = RE_ARTICLE.match(ln)
                 if m:
                     close()
+                    # renvoi de note colle a l'en-tete : "ARTICLE 43(1):"
+                    hm = RE_HEADER_NOTE.match(ln)
+                    debut_texte = ((hm.group(1) + " ") if hm else "") + m.group(3)
                     current = {
                         "article": article_key(m.group(1), m.group(2)),
                         "page_debut": page,
                         "pages": {page},
                         "hier": dict(state),
-                        "lines": [m.group(3)] if m.group(3).strip() else [],
+                        "lines": [f"⟪p{page}⟫"] + ([debut_texte.strip()] if debut_texte.strip() else []),
                         "notes": [],
                     }
+                    page_arts.append((current, 1))
                 elif current is not None:
                     current["lines"].append(ln)
                     current["pages"].add(page)
             i += 1
-        if current is not None and notes:
-            current["notes"].append(" ".join(n.strip() for n in notes))
+        if notes and page_arts:
+            for num, texte_note in split_notes(notes):
+                marque = f"({num})"
+                cible, debut_c = page_arts[-1]  # repli : dernier article de la page
+                for art, debut in page_arts:
+                    if marque in " ".join(art["lines"][debut:]):
+                        cible, debut_c = art, debut
+                        break
+                nid = len(notes_globales) + 1
+                notes_globales[nid] = f"{marque} {texte_note}"
+                for k in range(debut_c, len(cible["lines"])):
+                    if marque in cible["lines"][k]:
+                        cible["lines"][k] = cible["lines"][k].replace(marque, f"{marque}⟦{nid}⟧", 1)
+                        break
+                else:
+                    orphelines.append((cible["article"], page, marque))
     close()
 
     passages = []
     for a in articles:
-        raw = "\n".join(a["lines"])
+        raw = RE_NOTE.sub("", RE_SENT.sub("", "\n".join(a["lines"])))
         text_lines = [l for l in a["lines"]]
         paras = split_paragraphs(text_lines)
         full = re.sub(r"\s+", " ", raw).strip()
         mods = sorted({re.sub(r"\s+", " ", x).strip() for x in RE_LAW.findall(full)})
         court = len(full) < 400
         abroge = bool(re.match(r"^\(?\s*abrog", full, re.I)) or (court and "abrog" in full.lower())
-        vide = court and not abroge and full.startswith("(Ajout")
+        # Une note d'historique "(Ajouté ...)" suivie d'un vrai texte n'est pas un article vide.
+        reste = re.sub(r"^\([^)]*\)\s*", "", full).strip()
+        vide = court and not abroge and full.lower().startswith("(ajout") and len(reste) < 40
         refs = set()
         for r in RE_REF.findall(full):
             for n in re.findall(rf"\d+(?:\s*(?:{SUFFIXES}))?", r):
@@ -188,7 +254,16 @@ def parse(path, document_id, edition):
         chemin = " > ".join(x for x in [a["hier"]["chapitre"], a["hier"]["section"],
                                           a["hier"]["sous_section"], f"Article {a['article']}"] if x)
         chunks = pack(paras) if paras else [full or "(vide)"]
+        page_courante = a["page_debut"]
         for k, c in enumerate(chunks, 1):
+            pos = c.find(" [...] ")
+            corps = c[pos + 7:] if 0 <= pos < 240 else c  # sans l'amorce recopiee
+            marques = [int(x) for x in RE_SENT.findall(corps)]
+            pages_c = sorted({page_courante, *marques})
+            if marques:
+                page_courante = marques[-1]
+            notes_c = [notes_globales[i] for i in dict.fromkeys(int(x) for x in RE_NOTE.findall(corps))]
+            c = re.sub(r"\s+", " ", RE_NOTE.sub("", RE_SENT.sub("", c))).strip()
             passages.append({
                 "id": f"{document_id}/{edition}/art{a['article'].replace(' ', '')}/{k}",
                 "document_id": document_id,
@@ -199,17 +274,19 @@ def parse(path, document_id, edition):
                 "article": a["article"],
                 "passage": k,
                 "nb_passages_article": len(chunks),
-                "page_debut": a["page_debut"],
-                "pages": sorted(a["pages"]),
+                "page_debut": pages_c[0],
+                "pages": pages_c,
                 "statut": "abroge" if abroge else ("a_verifier" if vide else "en_vigueur"),
                 "modifie_par": mods,
                 "renvois": sorted(refs),
-                "notes_bas_de_page": a["notes"],
+                "notes_bas_de_page": notes_c,
                 "chemin": chemin,
                 "texte": c,
-                "texte_indexe": f"{chemin}\n{c}",
+                "texte_indexe": f"{chemin}\n{c}" + ("\nNotes de bas de page : " + " ".join(notes_c) if notes_c else ""),
                 "hash": hashlib.sha256(c.encode("utf-8")).hexdigest()[:16],
             })
+    if orphelines:
+        print(f"ATTENTION : {len(orphelines)} note(s) sans renvoi retrouve : {orphelines[:5]}")
     return articles, passages
 
 
