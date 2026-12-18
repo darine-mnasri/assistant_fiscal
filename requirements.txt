@@ -1,0 +1,26 @@
+# Lecture et traitement des PDF
+pymupdf
+pyyaml
+python-dotenv
+
+# Recherche et base vectorielle
+langchain
+langchain-qdrant
+qdrant-client
+fastembed
+sentence-transformers
+
+# Modèles de langage et NLI
+transformers
+langchain-groq
+
+# API et interface
+fastapi
+uvicorn
+streamlit
+
+# Évaluation et tests
+pandas
+scikit-learn
+matplotlib
+pytest
