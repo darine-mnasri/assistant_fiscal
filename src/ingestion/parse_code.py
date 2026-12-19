@@ -100,11 +100,55 @@ def split_notes(notes):
     return [(a, re.sub(r"\s+", " ", b)) for a, b in out]
 
 
+RE_RUB_HAUT = re.compile(r"^\s*(?:[IVX]+|[A-Z])\s*[\.\-]\s*\S")
+RE_RUB_SOUS = re.compile(r"^\s*\d+(?:\.\d+)?\s*[\.\-]?\s*\S")
+
+
+def maj_rubrique(state, titre):
+    """Met a jour la rubrique courante. Un titre sans numero prolonge le precedent (titre sur 2 lignes)."""
+    t = titre.strip()
+    if RE_RUB_HAUT.match(t):
+        state["rubrique"], state["sous_rubrique"] = t, ""
+    elif RE_RUB_SOUS.match(t):
+        state["sous_rubrique"] = t
+    elif state.get("sous_rubrique"):
+        state["sous_rubrique"] += " " + t
+    elif state.get("rubrique"):
+        state["rubrique"] += " " + t
+    else:
+        state["rubrique"] = t
+
+
+def est_titre_rubrique(ligne):
+    """Ligne entierement en majuscules (ex. "2. DETERMINATION DU BENEFICE NET") : titre de rubrique."""
+    t = ligne.strip()
+    lettres = [c for c in t if c.isalpha()]
+    return len(lettres) >= 8 and t == t.upper() and not RE_ARTICLE.match(t)
+
+
+def retirer_titres_finaux(lines):
+    """Retire de la fin d'un article les titres de rubrique qui annoncent l'article suivant."""
+    cut, titres = len(lines), []
+    for idx in range(len(lines) - 1, -1, -1):
+        s = lines[idx].strip()
+        if not s or RE_SENT.fullmatch(s):
+            continue
+        if est_titre_rubrique(s):
+            titres.insert(0, s)
+            cut = idx
+        else:
+            break
+    while cut > 0 and (not lines[cut - 1].strip() or RE_SENT.fullmatch(lines[cut - 1].strip())):
+        cut -= 1
+    return (lines[:cut], titres) if titres else (lines, [])
+
+
 def clean_title(lines):
     parts = []
     for l in lines:
         s = l.strip()
         if (not s or s.startswith("(") or s.upper() != s or RE_ARTICLE.match(l)
+                or RE_RUB_HAUT.match(s) or RE_RUB_SOUS.match(s)
                 or RE_SECTION.match(l) or RE_SUBSECTION.match(l) or RE_CHAPTER.match(l)):
             break
         parts.append(s)
@@ -166,7 +210,7 @@ def pack(paras):
 
 def parse(path, document_id, edition):
     lines = Path(path).read_text(encoding="utf-8").split("\n")
-    state = {"chapitre": "", "section": "", "sous_section": ""}
+    state = {"chapitre": "", "section": "", "sous_section": "", "rubrique": "", "sous_rubrique": ""}
     articles, current = [], None
     orphelines = []
     notes_globales = {}  # id -> "(n) texte de la note"
@@ -174,6 +218,9 @@ def parse(path, document_id, edition):
     def close():
         nonlocal current
         if current:
+            current["lines"], titres = retirer_titres_finaux(current["lines"])
+            for t in titres:
+                maj_rubrique(state, t)
             articles.append(current)
         current = None
 
@@ -192,10 +239,12 @@ def parse(path, document_id, edition):
             elif RE_SUBSECTION.match(ln):
                 close()
                 state["sous_section"] = f"Sous-section {RE_SUBSECTION.match(ln).group(1)} " + clean_title(body[i + 1:])
+                state["rubrique"] = state["sous_rubrique"] = ""
             elif RE_SECTION.match(ln):
                 close()
                 state["section"] = f"Section {RE_SECTION.match(ln).group(1)} " + clean_title(body[i + 1:])
                 state["sous_section"] = ""
+                state["rubrique"] = state["sous_rubrique"] = ""
             else:
                 m = RE_ARTICLE.match(ln)
                 if m:
@@ -215,6 +264,9 @@ def parse(path, document_id, edition):
                 elif current is not None:
                     current["lines"].append(ln)
                     current["pages"].add(page)
+                elif est_titre_rubrique(ln) and not any(
+                        ln.strip() in state[k] for k in ("chapitre", "section", "sous_section")):
+                    maj_rubrique(state, ln)
             i += 1
         if notes and page_arts:
             for num, texte_note in split_notes(notes):
@@ -251,8 +303,9 @@ def parse(path, document_id, edition):
             for n in re.findall(rf"\d+(?:\s*(?:{SUFFIXES}))?", r):
                 refs.add(re.sub(r"\s+", " ", n.strip()))
         refs.discard(a["article"])
+        rubrique = " > ".join(x for x in [a["hier"].get("rubrique", ""), a["hier"].get("sous_rubrique", "")] if x)
         chemin = " > ".join(x for x in [a["hier"]["chapitre"], a["hier"]["section"],
-                                          a["hier"]["sous_section"], f"Article {a['article']}"] if x)
+                                          a["hier"]["sous_section"], rubrique, f"Article {a['article']}"] if x)
         chunks = pack(paras) if paras else [full or "(vide)"]
         page_courante = a["page_debut"]
         for k, c in enumerate(chunks, 1):
@@ -271,6 +324,7 @@ def parse(path, document_id, edition):
                 "chapitre": a["hier"]["chapitre"],
                 "section": a["hier"]["section"],
                 "sous_section": a["hier"]["sous_section"],
+                "rubrique": rubrique,
                 "article": a["article"],
                 "passage": k,
                 "nb_passages_article": len(chunks),
