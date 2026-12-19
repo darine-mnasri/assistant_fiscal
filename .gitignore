@@ -179,3 +179,37 @@ cython_debug/
 #  refer to https://docs.cursor.com/context/ignore-files
 .cursorignore
 .cursorindexingignore
+
+# Project specific
+# Modèles téléchargés (trop gros pour git)
+models/
+.cache/
+*.pt
+*.bin
+*.safetensors
+
+# Données sensibles
+data/raw/*.pdf
+*.jsonl
+!data/evaluation/*.jsonl
+
+# Qdrant data (local)
+qdrant_storage/
+
+# Index BM25 sauvegardés
+*.pkl
+*.pickle
+
+# Résultats d'évaluation temporaires
+results/temp/
+*.tmp
+
+# Logs
+*.log
+logs/
+
+# Fichiers de test temporaires
+test_*.txt
+article*.txt
+pages*.txt
+controle_auto.txt
