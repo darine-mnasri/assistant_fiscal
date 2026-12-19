@@ -51,25 +51,34 @@ class QdrantLangChainRetriever(BaseRetriever):
         # Générer l'embedding de la question
         query_vector = self.embedder.embed_text(query)
         
-        # Rechercher dans Qdrant
+        # Rechercher dans Qdrant (récupérer plus de résultats pour compenser la déduplication)
+        search_limit = self.top_k * 3  # Marge pour déduplication
         search_result = self.client.search(
             collection_name=self.collection_name,
             query_vector=query_vector,
-            limit=self.top_k,
+            limit=search_limit,
             with_payload=True,
             score_threshold=self.score_threshold
         )
         
-        # Convertir en Documents LangChain
+        # Convertir en Documents LangChain avec déduplication par ID de passage
         documents = []
+        seen_ids = set()
+        
         for scored_point in search_result:
             payload = scored_point.payload
+            passage_id = payload.get("id")
+            
+            # Dédupliquer par ID de passage
+            if passage_id in seen_ids:
+                continue
+            seen_ids.add(passage_id)
             
             # Créer le document LangChain
             doc = Document(
                 page_content=payload.get("texte", ""),
                 metadata={
-                    "id": payload.get("id"),
+                    "id": passage_id,
                     "document_id": payload.get("document_id"),
                     "edition": payload.get("edition"),
                     "article": payload.get("article"),
@@ -83,8 +92,12 @@ class QdrantLangChainRetriever(BaseRetriever):
                 }
             )
             documents.append(doc)
+            
+            # Arrêter si on a assez de documents uniques
+            if len(documents) >= self.top_k:
+                break
         
-        logger.info(f"Trouvé {len(documents)} documents pour la requête")
+        logger.info(f"Trouvé {len(documents)} documents uniques pour la requête (sur {len(search_result)} résultats)")
         return documents
 
 
