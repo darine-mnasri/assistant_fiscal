@@ -99,7 +99,8 @@ class QdrantIndexer:
         self,
         jsonl_path: str,
         batch_size: int = 32,
-        clear_collection: bool = False
+        clear_collection: bool = False,
+        skip_existing: bool = True
     ) -> Dict[str, int]:
         """Indexe un fichier JSONL dans Qdrant.
         
@@ -107,6 +108,7 @@ class QdrantIndexer:
             jsonl_path: Chemin vers le fichier JSONL
             batch_size: Taille des batchs pour l'indexation
             clear_collection: Supprimer les points existants avant d'indexer
+            skip_existing: Skip les passages déjà indexés (vérifie par hash)
             
         Returns:
             Statistiques d'indexation
@@ -132,6 +134,48 @@ class QdrantIndexer:
                     passages.append(json.loads(line))
         
         logger.info(f"{len(passages)} passages chargés")
+        
+        # Récupérer les hash déjà indexés si skip_existing
+        existing_hashes = set()
+        if skip_existing and not clear_collection:
+            logger.info("Vérification des passages déjà indexés...")
+            try:
+                # Récupérer tous les points avec leur hash
+                offset = None
+                while True:
+                    result, offset = self.client.scroll(
+                        collection_name=self.collection_name,
+                        limit=100,
+                        offset=offset,
+                        with_payload=["hash"]
+                    )
+                    for point in result:
+                        if "hash" in point.payload:
+                            existing_hashes.add(point.payload["hash"])
+                    if offset is None:
+                        break
+                logger.info(f"  → {len(existing_hashes)} passages déjà indexés")
+            except Exception as e:
+                logger.warning(f"Impossible de vérifier les passages existants: {e}")
+        
+        # Filtrer les passages à indexer
+        if skip_existing and existing_hashes:
+            passages_to_index = [p for p in passages if p["hash"] not in existing_hashes]
+            skipped = len(passages) - len(passages_to_index)
+            if skipped > 0:
+                logger.info(f"  → {skipped} passages déjà présents (skipped)")
+                logger.info(f"  → {len(passages_to_index)} passages à indexer")
+            passages = passages_to_index
+        
+        if len(passages) == 0:
+            logger.info("Aucun nouveau passage à indexer")
+            return {
+                "total_passages": 0,
+                "indexed": 0,
+                "skipped": len(existing_hashes),
+                "time_seconds": 0,
+                "passages_per_second": 0
+            }
         
         # Indexation par batch
         start_time = time.time()
@@ -173,9 +217,10 @@ class QdrantIndexer:
                     "hash": passage["hash"]
                 }
                 
-                # Créer le point
+                # Créer le point avec l'ID du passage comme ID Qdrant
+                # Ceci permet d'écraser automatiquement les doublons lors d'un upsert
                 point = PointStruct(
-                    id=str(uuid4()),  # ID unique pour Qdrant
+                    id=passage["id"],  # Utiliser l'ID du passage (ex: "code_irpp_is/2026/art1/1")
                     vector=embedding,
                     payload=payload
                 )
