@@ -6,12 +6,13 @@ Usage:
     stats = indexer.get_stats()
 """
 
+import hashlib
 import json
 import logging
 import time
 from pathlib import Path
 from typing import Dict, List, Optional
-from uuid import uuid4
+from uuid import UUID
 
 from qdrant_client import QdrantClient
 from qdrant_client.models import Distance, VectorParams, PointStruct
@@ -19,6 +20,24 @@ from qdrant_client.models import Distance, VectorParams, PointStruct
 from .embedder import Embedder
 
 logger = logging.getLogger(__name__)
+
+
+def passage_id_to_uuid(passage_id: str) -> str:
+    """Convertit un passage ID en UUID déterministe via MD5 hash.
+    
+    Args:
+        passage_id: ID du passage (ex: "code_irpp_is/2026/art1/1")
+        
+    Returns:
+        UUID string (ex: "7af2bd2c-1c05-32a1-8d25-5e3d762928fa")
+        
+    Note:
+        La conversion est déterministe : le même passage_id génère
+        toujours le même UUID. Ceci permet à Qdrant d'écraser
+        automatiquement les doublons lors d'un upsert.
+    """
+    md5_hash = hashlib.md5(passage_id.encode('utf-8')).hexdigest()
+    return str(UUID(md5_hash))
 
 
 class QdrantIndexer:
@@ -217,10 +236,10 @@ class QdrantIndexer:
                     "hash": passage["hash"]
                 }
                 
-                # Créer le point avec l'ID du passage comme ID Qdrant
-                # Ceci permet d'écraser automatiquement les doublons lors d'un upsert
+                # Créer le point avec UUID déterministe depuis passage ID
+                # Permet d'écraser automatiquement les doublons lors d'un upsert
                 point = PointStruct(
-                    id=passage["id"],  # Utiliser l'ID du passage (ex: "code_irpp_is/2026/art1/1")
+                    id=passage_id_to_uuid(passage["id"]),  # UUID déterministe
                     vector=embedding,
                     payload=payload
                 )

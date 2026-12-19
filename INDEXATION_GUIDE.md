@@ -84,13 +84,24 @@ else:
     index()  # Nouveau passage
 ```
 
-### ID Qdrant = ID passage
-Au lieu d'utiliser un UUID random, on utilise maintenant l'ID du passage :
-```
-code_irpp_is/2026/art1/1
+### UUID déterministe depuis passage ID
+Au lieu d'utiliser un UUID random, on génère un UUID **déterministe** depuis l'ID du passage :
+
+```python
+import hashlib
+from uuid import UUID
+
+passage_id = "code_irpp_is/2026/art1/1"
+md5_hash = hashlib.md5(passage_id.encode('utf-8')).hexdigest()
+qdrant_uuid = str(UUID(md5_hash))
+# Résultat: "7af2bd2c-1c05-32a1-8d25-5e3d762928fa"
 ```
 
-**Avantage :** Si tu fais un `upsert` avec le même ID, Qdrant écrase l'ancien au lieu de créer un doublon.
+**Pourquoi UUID et pas string direct ?**
+- ❌ Qdrant **rejette** les string IDs : `Point id code_irpp_is/2026/art1/1 is not a valid UUID`
+- ✓ Qdrant **accepte** UUID ou integer
+- ✓ UUID déterministe : même passage_id → toujours le même UUID
+- ✓ Permet l'upsert automatique : même UUID écrase l'ancien point
 
 ## Vérification rapide
 
