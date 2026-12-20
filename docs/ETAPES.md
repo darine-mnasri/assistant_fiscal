@@ -1,6 +1,6 @@
 # Journal d'avancement - Assistant Fiscal Tunisien
 
-**État actuel** : Step 1.1 terminé et validé. Index Qdrant opérationnel avec 240 passages, retriever LangChain fonctionnel, protection anti-doublons active.
+**État actuel** : Baseline retrieval vectoriel mesurée sur 30 questions. Recall@5 article = 0.97, MRR article = 0.903. Prêt pour Step 1.2 (hybrid search).
 
 ## Liste des étapes
 
@@ -8,26 +8,24 @@
 
 **Step 1.1 : Indexation Qdrant avec BGE-M3**
 
-**Step 1.2 : Recherche hybride (BM25 + vector) + reranking**
-- À FAIRE
+**Step 1.3 (partiel) : Questions de développement créées et vérifiées**
+- 30 questions réparties en deux fichiers
+- Infrastructure d'évaluation (evaluer_retrieval.py) en place
+- Baseline mesurée
 
-**Step 1.3 : Évaluation retrieval (30 questions dev)**
-- À FAIRE
+### À FAIRE
+
+**Step 1.2 : Recherche hybride (BM25 + vector) + reranking**
 
 **Step 2 : Génération avec Groq**
-- À FAIRE
 
 **Step 3 : NLI verification avec mDeBERTa**
-- À FAIRE
 
 **Step 4 : Mécanisme d'abstention**
-- À FAIRE
 
 **Step 5 : Interface utilisateur**
-- À FAIRE
 
 **Step 6 : Évaluation finale (180 questions test)**
-- À FAIRE
 
 ---
 
@@ -58,12 +56,15 @@
      - UUID déterministe permet upsert automatique
    - Tests : `tests/test_indexer.py`
 
-4. **Retriever LangChain** : Intégration pour chaînage
-   - Fichier : `src/retrieval/langchain_retriever.py`
+4. **Retriever LangChain** : `src/retrieval/langchain_retriever.py`
    - Classe `QdrantLangChainRetriever` hérite de `BaseRetriever`
    - Méthodes : `invoke()` (LangChain 0.2+) et `_get_relevant_documents()`
-   - Déduplication côté retriever par passage ID (sécurité supplémentaire)
-   - Factory : `create_retriever()` pour instanciation simple
+   - Déduplication côté retriever par passage ID
+   - Factory : `create_retriever()`
+   - Ajout d'un filtre Qdrant sur le champ `article` quand la question cite explicitement un article
+     - Fonction `extraire_article(question)` : regex sur "article X", "article X bis/ter/..."
+     - Si la question cite "article 44 ter" → filtre `article == "44 ter"` avant la recherche vectorielle
+     - Si l'article cité est absent de l'index (ex. abrogé et absent) : fallback sans filtre
 
 5. **Scripts** :
    - `scripts/index_corpus.py` : Indexation avec options `--clear`, `--batch-size`
@@ -73,77 +74,109 @@
 
 **Vérification** :
 ```bash
-python scripts/check_index_status.py
-# Sortie attendue : Points indexés: 240
-
-python scripts/test_retriever.py
-# Doit retourner 5 résultats pertinents pour 3 questions test
-# Scores de similarité entre 0.4 et 0.7
+python scripts/check_index_status.py   # Sortie attendue : Points indexés: 240
+python scripts/test_retriever.py       # 5 résultats pertinents, scores 0.4-0.7
 ```
 
 **Décisions techniques** :
 
-1. **Qdrant local vs Docker** : Mode local choisi
-   - Docker non disponible sur machine dev
-   - Qdrant local avec `path="./qdrant_data"` fonctionne bien
-   - Performances suffisantes pour 240-1000 passages
-   - Migration vers Qdrant server possible plus tard si besoin
-
-2. **Qdrant vs ChromaDB** : Qdrant retenu
-   - Plus puissant pour production (filtres, sharding, performance)
-   - Compatible LangChain
-   - Supporte metadata riches et filtrage complexe
-
-3. **UUID déterministe** : MD5(passage_id) → UUID
-   - Problème découvert : Qdrant rejette string IDs (`"code_irpp_is/2026/art1/1" is not a valid UUID`)
-   - Solution : `hashlib.md5(passage_id.encode()).hexdigest()` converti en UUID
-   - Avantage : déterministe, permet upsert automatique, pas de doublons
-
-4. **Protection anti-doublons** :
-   - Vérification par hash des passages avant indexation
-   - Skip automatique des passages déjà présents
-   - Relancer `python scripts/index_corpus.py` plusieurs fois → toujours 240 points
-
-5. **LangChain integration** : Pour Step 1.2+
-   - Retriever custom implémente BaseRetriever
-   - Permet chaînage avec reranker, LLM, etc.
-   - Compatible avec LCEL (LangChain Expression Language)
-
-**Fichiers concernés** :
-- `src/retrieval/embedder.py` (266 lignes)
-- `src/retrieval/indexer.py` (308 lignes, fonction `passage_id_to_uuid()`)
-- `src/retrieval/langchain_retriever.py` (125 lignes)
-- `src/retrieval/__init__.py` (exports)
-- `scripts/index_corpus.py` (CLI avec argparse)
-- `scripts/clean_reindex.py` (nettoyage + ré-indexation)
-- `scripts/test_retriever.py` (test avec 3 questions)
-- `scripts/check_index_status.py` (vérification rapide)
-- `tests/test_embedder.py` (tests unitaires)
-- `tests/test_indexer.py` (tests unitaires)
-- `config/models.yaml` (configuration modèles)
+- **Qdrant local** : Docker non disponible, mode `path="./qdrant_data"` suffisant pour dev
+- **UUID déterministe** : Qdrant rejette les string IDs ; `hashlib.md5(passage_id).hexdigest()` converti en UUID permet upsert automatique
+- **Filtre article** : Si la question cite explicitement un article, filtrer sur ce champ avant la recherche vectorielle améliore la précision pour les questions directes (type "Que dit l'article X ?")
 
 **Problèmes résolus** :
-
-1. **Doublons lors de ré-indexation** : 512 points au lieu de 240
-   - Cause : relancer `index_corpus.py` ajoutait sans vérifier
-   - Solution : `skip_existing=True` par défaut + UUID déterministe
-
-2. **ID invalide pour Qdrant** : String ID rejeté
-   - Erreur : `Point id code_irpp_is/2026/art1/1 is not a valid UUID`
-   - Solution : UUID déterministe via MD5 hash
-   - Testé : upsert fonctionne, 240 points stables
-
-3. **API LangChain** : `get_relevant_documents()` non trouvé
-   - Cause : LangChain 0.2+ utilise `invoke()` au lieu de `get_relevant_documents()`
-   - Solution : implémentation des deux méthodes pour compatibilité
-   - `invoke()` et `_get_relevant_documents()` appellent `_search()`
+- 512 points au lieu de 240 : cause = relances multiples sans clear → solution : `skip_existing=True` + UUID déterministe
+- String ID invalide pour Qdrant → UUID via MD5
+- `get_relevant_documents()` absent en LangChain 0.2+ → deux méthodes (`invoke` + `_get_relevant_documents`) appelant `_search()`
 
 **Métriques** :
-- 240 passages indexés (100%)
-- Dimension embeddings : 1024
+- 240 passages indexés
+- Dimension : 1024
 - Taille index : 2.3 MB
-- Temps indexation : ~18 minutes (0.2 passages/s sur CPU)
-- Scores similarité cosine : 0.4-0.7 sur questions test
+- Temps indexation : ~18 min sur CPU
+
+---
+
+### Step 1.3 (partiel) : Questions de développement
+
+**Ce qui a été fait** :
+
+1. **Fichier 1** : `data/evaluation/dev_questions.jsonl` — 15 questions, toutes marquées `verifie: true`
+2. **Fichier 2** : `data/evaluation/dev_questions_2.jsonl` — 15 questions, toutes marquées `verifie: false`
+3. **Script d'évaluation** : `scripts/evaluer_retrieval.py`
+4. **Script de marquage** : `scripts/marquer_verifie.py`
+
+**Format des questions** :
+```json
+{
+  "id": "dev01",
+  "question": "Qui doit payer l'impôt sur le revenu ?",
+  "articles_attendus": ["1", "2"],
+  "passages_attendus": ["code_irpp_is/2026/art1/1"],  // optionnel
+  "type": "direct",
+  "statut_attendu": "en_vigueur",
+  "reponse_attendue": "toute personne physique...",
+  "tous_requis": false,   // si true : tous les articles_attendus doivent apparaître
+  "verifie": true
+}
+```
+
+**Types de questions couverts** :
+- `direct` : définition (qu'est-ce que X ?)
+- `chiffre` : taux, montant, nombre de jours
+- `reformule` : question indirecte qui ne cite pas l'article
+- `abroge` : article abrogé (dev15, art.61)
+- `date` : délai de déclaration
+- `tableau` : barème (tranche de revenu)
+- `oui_non` : question binaire
+- `multi_articles` : réponse nécessite deux articles (h12 : IS + délai déclaration, `tous_requis: true`)
+- `article_explicite` : la question cite directement l'article (h13, h14)
+
+**Articles couverts par les 30 questions** :
+dev_questions.jsonl : art. 1, 2, 5, 6, 27, 40, 41, 44 ter, 44 sexies, 49, 52, 59 ter, 60, 61, 62
+dev_questions_2.jsonl : art. 44, 48, 49, 52, 60
+
+**Script evaluer_retrieval.py** :
+- Accepte un ou plusieurs fichiers JSONL en argument ; par défaut charge les deux fichiers
+- Lance le retriever avec `top_k=10`
+- Mesure Recall@1, @3, @5, @10 et MRR au niveau article
+- Mesure Recall@1, @3, @5, @10 et MRR au niveau passage si `passages_attendus` est présent
+- Affiche un tableau ligne par ligne (id, rang article, rang passage, attendu, top-5 renvoyés)
+- `tous_requis: true` → le rang est celui du dernier article requis à apparaître
+
+**Script marquer_verifie.py** :
+- `python scripts/marquer_verifie.py dev01 dev02 ...` : met `verifie: true` sur ces IDs dans dev_questions.jsonl
+- `python scripts/marquer_verifie.py --liste` : affiche l'état de vérification de chaque question
+
+**Vérification** (à lancer) :
+```bash
+python scripts/evaluer_retrieval.py
+# Affiche Recall@1/3/5/10 et MRR niveau article et passage pour les 30 questions
+```
+
+**Ce qui reste à faire pour Step 1.3** :
+- Marquer les 15 questions de dev_questions_2.jsonl comme vérifiées si les réponses sont correctes
+
+**Baseline mesurée (retrieval vectoriel pur, top_k=10, filtre article activé)** :
+
+Niveau article (30 questions) :
+- Recall@1 = 0.87
+- Recall@3 = 0.93
+- Recall@5 = 0.97
+- Recall@10 = 0.97
+- MRR = 0.903
+
+Niveau passage (15 questions avec passages_attendus) :
+- Recall@1 = 0.80
+- Recall@3 = 0.93
+- Recall@5 = 0.93
+- Recall@10 = 1.00
+- MRR = 0.862
+
+Cas ratés :
+- dev04 (art.6, diplomates) : rang 4 au lieu de 1 — art.2, 59, 52 remontés avant art.6
+- dev06 (art.41, IR non déductible) : rang 3 — art.39quater et art.39 remontés avant
+- h12 (art.49 + art.60, tous_requis=true) : RATÉ — top-10 ne contient pas art.60 (top 5 = 49,49,49,49,52)
 
 ---
 
@@ -151,37 +184,19 @@ python scripts/test_retriever.py
 
 ### Modèles choisis
 
-**Embeddings** : BAAI/bge-m3
-- Raison : multilingue (arabe, français, anglais), SOTA sur retrieval, 1024 dim
-- Alternative rejetée : text-embedding-3-small (OpenAI) → coût API
-
-**Reranker** : BAAI/bge-reranker-v2-m3
-- Raison : même famille que embedder, multilingue, améliore précision top-k
-
-**LLM** : Groq API (llama-3.3-70b)
-- Raison : latence faible, bon français, gratuit jusqu'à 30 req/min
-- Alternative : Claude (meilleur mais coût élevé pour dev)
-
-**NLI** : MoritzLaurer/mDeBERTa-v3-base-mnli-xnli
-- Raison : multilingue (xnli), spécialisé entailment, 86% accuracy
+- **Embeddings** : BAAI/bge-m3 — multilingue, 1024 dim
+- **Reranker** : BAAI/bge-reranker-v2-m3
+- **LLM** : Groq (llama-3.3-70b) — faible latence, bon français
+- **NLI** : MoritzLaurer/mDeBERTa-v3-base-mnli-xnli
 
 ### Architecture RAG
 
-**Pipeline** :
-1. Retrieval : Recherche hybride (dense BGE-M3 + sparse BM25)
-2. Reranking : bge-reranker-v2-m3 sur top-20 → top-5
-3. Generation : Groq LLM avec prompt + contexte
-4. Verification : NLI entailment entre réponse et passages sources
-5. Abstention : Si confiance NLI < seuil, refuser de répondre
+Pipeline : Retrieval hybride (BGE-M3 + BM25) → Reranking (bge-reranker) → Génération (Groq) → Vérification NLI → Abstention si confiance insuffisante
 
-**Seuils** (à calibrer Step 4) :
-- Retrieval score minimum : 0.4
-- NLI entailment minimum : 0.75
-- Contradiction maximum : 0.15
+Seuils à calibrer (Step 4) : retrieval score min 0.4, NLI entailment min 0.75, contradiction max 0.15
 
 ### Format données
 
-**JSONL passage** :
 ```json
 {
   "id": "code_irpp_is/2026/art1/1",
@@ -189,64 +204,37 @@ python scripts/test_retriever.py
   "edition": "2026",
   "article": "1",
   "passage": 1,
-  "nb_passages_article": 1,
-  "texte": "L'impôt sur le revenu...",
-  "texte_indexe": "Article 1\nL'impôt sur le revenu...",
-  "chapitre": "Chapitre I...",
-  "section": "Section I...",
+  "texte": "...",
+  "texte_indexe": "Article 1\n...",
   "page_debut": 25,
-  "pages": [25],
   "hash": "b25da618c43d62b4...",
   "chemin": "Chapitre I > Section I > Article 1"
 }
 ```
 
-### Multi-documents (future)
+### Multi-documents
 
-**Architecture supporte** :
-- Plusieurs éditions : 2026, 2027, 2028 (via `edition` metadata)
-- Plusieurs codes : IRPP/IS, TVA, etc. (via `document_id`)
-- Filtrage Qdrant par metadata
-
-**Ajout nouveau document** :
-```bash
-python scripts/parse_code.py data/raw/code_2027.pdf
-python scripts/index_corpus.py --file data/processed/code_irpp_is_2027.jsonl
-# Résultat : 480 points (240 + 240), pas de conflits
-```
+L'architecture supporte plusieurs éditions (via `edition`) et plusieurs codes (via `document_id`). Filtrage Qdrant par metadata.
 
 ---
 
 ## Problèmes connus non résolus
 
-Aucun pour Step 1.1.
-
-**À surveiller pour Step 1.2+** :
-- Performance sur CPU : indexation lente (18 min pour 240 passages)
-  - Solution possible : GPU si disponible, ou Qdrant server avec optimisations
-- Warnings HuggingFace : `get_sentence_embedding_dimension` deprecated
-  - Non bloquant, juste FutureWarning à corriger plus tard
-- Exception `msvcrt` lors de fermeture QdrantClient
-  - Non bloquant, problème Windows avec portalocker, pas d'impact fonctionnel
+- Performance CPU : indexation lente (~18 min pour 240 passages). Non bloquant pour dev.
+- FutureWarning HuggingFace : `get_sentence_embedding_dimension` deprecated. Non bloquant.
+- Exception `msvcrt` à la fermeture de QdrantClient sur Windows (portalocker). Non bloquant.
+- Les 15 questions de dev_questions_2.jsonl ne sont pas encore vérifiées manuellement (`verifie: false`).
 
 ---
 
-## Prochaine étape : Step 1.2 - Recherche hybride + reranking
+## Prochaine étape : Step 1.2 — Recherche hybride + reranking
 
-**Objectif** : Implémenter recherche hybride (BM25 + vector) et reranker pour améliorer précision retrieval.
+**Contexte** : la baseline vectorielle est déjà très haute (Recall@5 = 0.97, MRR = 0.903). Le hybrid search doit au moins maintenir ces chiffres et améliorer les cas faibles : dev04, dev06, h12.
 
 **À faire** :
-1. Implémenter BM25 retriever avec rank_bqm25
-2. Créer HybridRetriever combinant vector + BM25
-3. Intégrer bge-reranker-v2-m3 pour reranking
-4. Tester avec même 3 questions, comparer résultats
+- `src/retrieval/bm25_retriever.py` : BM25 sur les textes indexés
+- `src/retrieval/hybrid_retriever.py` : fusion scores vector + BM25 (Reciprocal Rank Fusion ou somme pondérée)
+- `src/retrieval/reranker.py` : wrapper bge-reranker-v2-m3
+- `scripts/evaluer_retrieval.py` : réutiliser tel quel pour comparer
 
-**Fichiers à créer/modifier** :
-- `src/retrieval/bm25_retriever.py` (BM25 avec rank_bqm25)
-- `src/retrieval/hybrid_retriever.py` (fusion vector + BM25)
-- `src/retrieval/reranker.py` (wrapper bge-reranker)
-- `scripts/test_hybrid_retriever.py` (tests comparatifs)
-
-**Critère de succès** :
-- MRR@5 et Recall@5 améliorés vs vector seul
-- Top-5 après reranking contient les bons articles
+Critère de succès : Recall@5 >= 0.97 et MRR >= 0.903, avec dev04, dev06 et h12 corrigés.
