@@ -24,3 +24,4 @@ pandas
 scikit-learn
 matplotlib
 pytest
+rank-bm25

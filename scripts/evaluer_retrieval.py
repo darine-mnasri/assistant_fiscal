@@ -7,12 +7,15 @@ Deux niveaux de mesure :
               est dans les k premiers.
 
 Usage (depuis la racine du projet) :
-    python scripts/evaluer_retrieval.py
+    python scripts/evaluer_retrieval.py                   # hybride + reranker
+    python scripts/evaluer_retrieval.py --sans-reranker   # hybride seul
+    python scripts/evaluer_retrieval.py --vecteur --sans-reranker   # vecteurs seuls
+    python scripts/evaluer_retrieval.py --limite 5        # test rapide, 5 questions
     python scripts/evaluer_retrieval.py data/evaluation/dev_questions_2.jsonl
-    python scripts/evaluer_retrieval.py f1.jsonl f2.jsonl
 """
 import json
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
@@ -61,7 +64,14 @@ def afficher(titre, rangs):
 
 
 def main():
-    fichiers = sys.argv[1:] or DEFAUT
+    args = sys.argv[1:]
+    hybride = "--vecteur" not in args
+    reranker = "--sans-reranker" not in args
+    limite = None
+    if "--limite" in args:
+        limite = int(args[args.index("--limite") + 1])
+        args.remove(str(limite))
+    fichiers = [a for a in args if not a.startswith("--")] or DEFAUT
     questions = []
     for fich in fichiers:
         p = Path(fich)
@@ -73,7 +83,15 @@ def main():
 
     from src.retrieval.langchain_retriever import create_retriever
 
-    retriever = create_retriever(top_k=max(KS))
+    if limite:
+        questions = questions[:limite]
+    print(f"Mode : {'hybride' if hybride else 'vecteurs seuls'}, "
+          f"reranker : {'oui' if reranker else 'non'}, {len(questions)} questions")
+
+    retriever = create_retriever(
+        top_k=max(KS), hybride=hybride, utiliser_reranker=reranker
+    )
+    debut = time.time()
 
     r_art, r_pas = [], []
     print(f"{'id':<6} {'art':<5} {'pass':<5} {'attendu':<12} articles renvoyes (top 5)")
@@ -93,6 +111,7 @@ def main():
         print(f"{q['id']:<6} {str(ra or 'RATE'):<5} {str(rp or 'RATE'):<5} {att:<12} {arts[:5]}")
 
     print("-" * 84)
+    print(f"Temps : {time.time() - debut:.0f} s")
     afficher("NIVEAU ARTICLE", r_art)
     if r_pas:
         afficher("NIVEAU PASSAGE", r_pas)
@@ -100,3 +119,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+    
