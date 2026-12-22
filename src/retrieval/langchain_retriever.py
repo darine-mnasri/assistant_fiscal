@@ -251,6 +251,36 @@ class QdrantLangChainRetriever(BaseRetriever):
         return self._vers_documents(candidats)
 
     # ------------------------------------------------------------------
+    # Article entier (pour l'expansion parent-enfant de la génération)
+    # ------------------------------------------------------------------
+    def passages_article(self, article: str) -> List[Document]:
+        """Tous les passages d'un article, dans l'ordre du texte."""
+        filtre = Filter(
+            must=[FieldCondition(key="article", match=MatchValue(value=article))]
+        )
+        payloads: List[Dict[str, Any]] = []
+        offset = None
+        while True:
+            points, offset = self.client.scroll(
+                collection_name=self.collection_name,
+                scroll_filter=filtre,
+                limit=64,
+                offset=offset,
+                with_payload=True,
+                with_vectors=False,
+            )
+            payloads.extend(p.payload for p in points)
+            if offset is None:
+                break
+        payloads.sort(key=lambda p: p.get("passage") or 0)
+        saved = self.top_k
+        try:
+            self.top_k = max(len(payloads), 1)
+            return self._vers_documents([(p, 0.0) for p in payloads])
+        finally:
+            self.top_k = saved
+
+    # ------------------------------------------------------------------
     # Conversion en Documents LangChain
     # ------------------------------------------------------------------
     def _vers_documents(self, resultats: List[Tuple[Dict[str, Any], float]]) -> List[Document]:
@@ -273,6 +303,8 @@ class QdrantLangChainRetriever(BaseRetriever):
                         "document_id": payload.get("document_id"),
                         "edition": payload.get("edition"),
                         "article": payload.get("article"),
+                        "passage": payload.get("passage"),
+                        "nb_passages_article": payload.get("nb_passages_article"),
                         "page_debut": payload.get("page_debut"),
                         "pages": payload.get("pages"),
                         "statut": payload.get("statut"),
