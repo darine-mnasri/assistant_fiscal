@@ -67,6 +67,8 @@ def evaluer(gen, questions, sortie):
             "reponse_complete": res.get("reponse_complete"),
             "reponse": res["reponse"],
             "sources": [(s["article"], s["pages"]) for s in res["sources"]],
+            # passages réellement cités par le modèle : servent de prémisse à la vérification NLI
+            "passages": [pid for s in res["sources"] for pid in s["passage_id"].split(", ") if pid],
         }
         with sortie.open("a", encoding="utf-8") as f:
             f.write(json.dumps(enreg, ensure_ascii=False) + "\n")
