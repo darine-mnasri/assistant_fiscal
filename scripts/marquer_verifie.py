@@ -2,23 +2,24 @@
 
 Usage :
     python scripts/marquer_verifie.py dev01 dev02 ...
+    python scripts/marquer_verifie.py --fichier data/evaluation/test_lot1.jsonl t01 t02 ...
     python scripts/marquer_verifie.py --liste
+    python scripts/marquer_verifie.py --fichier data/evaluation/test_lot1.jsonl --liste
 """
 import json
 import sys
 from pathlib import Path
 
-FICHIER = Path("data/evaluation/dev_questions.jsonl")
+FICHIER_DEFAUT = Path("data/evaluation/dev_questions.jsonl")
 
 
-def lire():
-    # Une question JSON par ligne ; on ignore les lignes vides.
-    with FICHIER.open(encoding="utf-8") as f:
+def lire(fichier):
+    with fichier.open(encoding="utf-8") as f:
         return [json.loads(ligne) for ligne in f if ligne.strip()]
 
 
-def ecrire(questions):
-    with FICHIER.open("w", encoding="utf-8") as f:
+def ecrire(fichier, questions):
+    with fichier.open("w", encoding="utf-8") as f:
         for q in questions:
             f.write(json.dumps(q, ensure_ascii=False) + "\n")
 
@@ -29,7 +30,21 @@ def main():
         print(__doc__)
         sys.exit(1)
 
-    questions = lire()
+    # Extraire --fichier
+    fichier = FICHIER_DEFAUT
+    if "--fichier" in args:
+        idx = args.index("--fichier")
+        if idx + 1 >= len(args):
+            print("--fichier attend un chemin en argument")
+            sys.exit(1)
+        fichier = Path(args[idx + 1])
+        args = args[:idx] + args[idx + 2:]
+
+    if not fichier.exists():
+        print(f"Fichier introuvable : {fichier}")
+        sys.exit(1)
+
+    questions = lire(fichier)
 
     if args == ["--liste"]:
         for q in questions:
@@ -46,8 +61,8 @@ def main():
     for q in questions:
         if q["id"] in args:
             q["verifie"] = True
-    ecrire(questions)
-    print(f"{len(args)} question(s) marquee(s) verifiee(s).")
+    ecrire(fichier, questions)
+    print(f"{len(args)} question(s) marquee(s) verifiee(s) dans {fichier}.")
 
 
 if __name__ == "__main__":
