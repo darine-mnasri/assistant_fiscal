@@ -41,15 +41,50 @@ RE_ARTICLE = re.compile(
 )
 
 
-def extraire_article(question: str) -> Optional[str]:
-    """Renvoie le numéro d'article cité dans la question, ou None.
+# Verbes qui montrent que la question porte sur le CONTENU de l'article ("Que dit l'article 44 ter ?")
+RE_VERBE_LECTURE = re.compile(
+    r"\b(?:dit|disent|prévoit|prévoient|précise|précisent|stipule|énonce|indique|dispose|contient|"
+    r"établit|fixe|définit|explique|expliquer|résume|résumer|détaille)\b",
+    re.IGNORECASE,
+)
+# Formules qui désignent l'article comme source de la réponse ("Selon l'article 40, ...")
+RE_SOURCE = re.compile(
+    r"(?:\bselon|\bd'après|\bd’après|\baux termes (?:de|du)|\ben vertu (?:de|du))\s+(?:les?\s+)?(?:dispositions?\s+de\s+)?"
+    r"(?:l'|l’)?(?:paragraphes?\s+[IVX]+\s+de\s+(?:l'|l’))?$",
+    re.IGNORECASE,
+)
 
-    "Que dit l'article 44 ter ?"  ->  "44 ter"
-    "article premier"             ->  "1"
-    "Quel est le taux de l'IS ?"  ->  None
+
+def extraire_article(question: str) -> Optional[str]:
+    """Renvoie le numéro d'article visé par la question, ou None.
+
+    L'article est "visé" quand la question porte sur son contenu :
+      "Que dit l'article 44 ter ?"                      ->  "44 ter"
+      "Que prévoit le paragraphe III de l'article 52 ?" ->  "52"
+      "Selon l'article 40, quelle est la déduction ?"   ->  "40"
+      "article premier"                                 ->  "1"
+    Quand l'article n'est cité qu'en passant, la recherche reste normale :
+      "Quel est le taux de l'avance due par les sociétés visées à l'article 4 ?"  ->  None
+      "Quel est le taux de l'IS ?"                                                ->  None
     """
     m = RE_ARTICLE.search(question)
     if not m:
+        return None
+    avant = question[: m.start()]
+    # 1. un verbe de lecture se trouve avant l'article, dans la même proposition
+    proposition = re.split(r"[,;:?!.]", avant)[-1]
+    cible = bool(RE_VERBE_LECTURE.search(proposition[-60:]))
+    # 2. "selon / d'après / aux termes de / en vertu de l'article N"
+    if not cible:
+        cible = bool(RE_SOURCE.search(avant))
+    # 3. le verbe suit l'article : "Qu'est-ce que l'article 51 ter prévoit ?"
+    if not cible:
+        apres = re.sub(r"^\s*(?:du code\s+)?", "", question[m.end():]).split(" ")[0]
+        cible = bool(RE_VERBE_LECTURE.fullmatch(apres.strip(" ,?")))
+    # 4. question réduite à l'article lui-même ("Article 44 ter ?")
+    if not cible:
+        cible = len(avant.strip()) == 0
+    if not cible:
         return None
     numero = "1" if m.group(1).lower() == "premier" else m.group(1)
     if m.group(2):

@@ -12,6 +12,8 @@ Usage (depuis la racine du projet) :
     python scripts/evaluer_test.py                  # les 60 questions (reprend ou on s'est arrete)
     python scripts/evaluer_test.py --limite 3       # essai rapide
     python scripts/evaluer_test.py --resume         # affiche seulement le bilan des resultats deja enregistres
+    python scripts/evaluer_test.py --ids t05 t19 --sortie data/evaluation/resultats_test_apres_correction.jsonl
+                                                    # refait seulement ces questions, dans un autre fichier
 Quand le quota Groq du jour est atteint, le script s'arrete proprement : relancer plus tard
 la meme commande (les questions deja traitees ne sont pas refaites).
 """
@@ -158,8 +160,22 @@ def bilan(resultats, questions):
 
 
 def main():
+    global SORTIE
     args = sys.argv[1:]
+    if "--sortie" in args:
+        SORTIE = Path(args[args.index("--sortie") + 1])
     questions = lire_questions()
+    if "--ids" in args:
+        debut = args.index("--ids") + 1
+        ids = []
+        for a in args[debut:]:
+            if a.startswith("--"):
+                break
+            ids.append(a)
+        inconnus = [i for i in ids if i not in {q["id"] for q in questions}]
+        if inconnus:
+            sys.exit(f"Identifiants inconnus : {inconnus}")
+        questions = [q for q in questions if q["id"] in ids]
     if "--resume" in args:
         bilan(lire_resultats(), questions)
         return

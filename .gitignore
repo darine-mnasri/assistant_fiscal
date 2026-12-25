@@ -213,3 +213,4 @@ test_*.txt
 article*.txt
 pages*.txt
 controle_auto.txt
+qdrant_data/

@@ -46,6 +46,7 @@ RÈGLES STRICTES
 10. Si l'article fourni est signalé comme partiel, précise que ta réponse porte seulement sur la partie fournie.
 11. Vérifie que les extraits traitent exactement du sujet de la question. Si un extrait traite d'un sujet voisin mais différent (autre procédure, autre régime, autre impôt, autre situation), n'en tire pas de réponse : dis que l'information ne figure pas et mets "information_trouvee" à false.
 12. Si la question comporte plusieurs parties et que les extraits ne permettent de répondre qu'à une partie, réponds à cette partie, indique clairement ce qui manque, et mets "reponse_complete" à false.
+13. Le corpus est uniquement le Code IRPP/IS, édition 2026. Si la question demande explicitement le contenu d'une autre édition du Code ou d'une autre loi (par exemple "l'édition 2025", "la loi de finances 2027"), mets "information_trouvee" à false et indique que seule l'édition 2026 est disponible. Ne présente jamais le contenu des extraits comme celui d'une autre année ou d'une autre loi. Une date future qui figure dans les extraits (par exemple un taux applicable à partir de 2027) peut être citée telle quelle.
 
 FORMAT DE SORTIE : un seul objet JSON, sans texte autour :
 {"information_trouvee": true ou false, "reponse_complete": true ou false, "reponse": "...", "extraits_utilises": [1, 2]}
@@ -335,6 +336,36 @@ class Generateur:
                     ajoutes.append(voisin)
         return trier_et_dedoublonner(ajoutes)
 
+    def _obtenir_json(self, messages: List[Dict[str, str]]) -> Dict[str, Any]:
+        """Appelle le modèle ; si la sortie n'est pas un JSON exploitable, redemande une fois.
+
+        Après deux échecs le générateur s'abstient (information_trouvee = False) :
+        on n'affiche jamais à l'utilisateur un texte technique du modèle.
+        """
+        rappel = {
+            "role": "user",
+            "content": "Ta réponse précédente n'était pas exploitable. Réponds uniquement par l'objet JSON demandé, "
+                       "avec les clés information_trouvee, reponse_complete, reponse, extraits_utilises.",
+        }
+        for essai in range(2):
+            brut = self._appeler_llm(messages if essai == 0 else messages + [rappel])
+            parsed = extraire_json(brut)
+            if (
+                isinstance(parsed, dict)
+                and isinstance(parsed.get("reponse"), str)
+                and parsed.get("reponse").strip()
+                and ("information_trouvee" in parsed or parsed.get("extraits_utilises"))
+            ):
+                return parsed
+            logger.warning("Sortie du modèle non exploitable (essai %d) : %r", essai + 1, (brut or "")[:120])
+        return {
+            "information_trouvee": False,
+            "reponse_complete": False,
+            "reponse": "Je n'ai pas pu produire une réponse fiable à cette question.",
+            "extraits_utilises": [],
+            "erreur_format": True,
+        }
+
     def repondre(self, question: str) -> Dict[str, Any]:
         docs = self.recuperer_passages(question)
         contexte, groupes = construire_contexte(docs)
@@ -352,12 +383,7 @@ class Generateur:
                 "content": f"EXTRAITS DU CODE :\n\n{contexte}\n\nQUESTION : {question}",
             },
         ]
-        brut = self._appeler_llm(messages)
-        parsed = extraire_json(brut)
-
-        if parsed is None:
-            logger.warning("Réponse non JSON, conservée telle quelle")
-            parsed = {"information_trouvee": None, "reponse": brut.strip(), "extraits_utilises": []}
+        parsed = self._obtenir_json(messages)
         parsed.setdefault("reponse_complete", True)
         if parsed.get("information_trouvee") is None and parsed.get("extraits_utilises"):
             parsed["information_trouvee"] = True  # le modèle a oublié la clé mais a cité des extraits
